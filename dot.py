@@ -18,7 +18,8 @@ def to_dot(graph: Graph, title: str = "Graph") -> str:
     ]
 
     for node_id, label in graph.nodes.items():
-        lines.append(f"    {quote(node_id)} [label={quote(label)}];")
+        shape = graph.shapes.get(node_id, "box")
+        lines.append(f"    {quote(node_id)} [label={quote(label)}, shape={quote(shape)}];")
 
     for source, target, label in graph.edges:
         if source not in graph.nodes or target not in graph.nodes:

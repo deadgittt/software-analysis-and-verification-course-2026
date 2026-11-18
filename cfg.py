@@ -4,6 +4,10 @@ from clang_ast import (
     print_tree,
 )
 
+# Переходы к следующей инструкции: (ID исходной вершины, подпись ребра)
+PendingEdges = list[tuple[str, str]]
+
+
 def node_text(node: dict, source: bytes) -> str:
     node_range = node["range"]
     begin = node_range["begin"]["offset"]
@@ -16,37 +20,59 @@ def build_decl_stmt(
     statement: dict,
     graph: Graph,
     source: bytes,
-    previous: str,
+    previous: PendingEdges,
     node_id: str,
-):
+) -> PendingEdges:
     graph.nodes[node_id] = node_text(statement, source)
-    graph.edges.append((previous, node_id, ""))
+    for source_id, label in previous:
+        graph.edges.append((source_id, node_id, label))
+    return [(node_id, "")]
 
 def build_return_stmt(
     statement: dict,
     graph: Graph,
     source: bytes,
-    previous: str,
+    previous: PendingEdges,
     node_id: str,
-):
+) -> PendingEdges:
     graph.nodes[node_id] = node_text(statement, source)
-    graph.edges.append((previous, node_id, ""))
-    graph.edges.append((node_id, "exit" , ""))
+    for source_id, label in previous:
+        graph.edges.append((source_id, node_id, label)) # добавление веток из прошлых вершин в данную
+    graph.edges.append((node_id, "exit", ""))   # добавление ветки из ретурн-вершины в вершину exit
+    return []
 
 def build_if_stmt(
     statement: dict,
     graph: Graph,
     source: bytes,
-    previous: str,
+    previous: PendingEdges,
     node_id: str,
-):
-    children = statement.get("inner")
+) -> PendingEdges:
+    if any(statement.get(flag) for flag in ("hasInit", "hasVar", "isConstexpr", "isConsteval")):
+        raise NotImplementedError("Пока поддерживается обычный if с выражением в условии")
+
+    children = statement["inner"]
+    expected_count = 3 if statement.get("hasElse") else 2
+    if len(children) != expected_count:
+        raise NotImplementedError("Неподдерживаемая структура IfStmt")
     condition = children[0]
     then_statement = children[1]
 
     graph.nodes[node_id] = node_text(condition, source)
-    graph.edges.append((previous, node_id, ""))
-    
+    graph.shapes[node_id] = "diamond"
+    for source_id, label in previous:
+        graph.edges.append((source_id, node_id, label))
+
+    then_end = build_statement(then_statement, graph, source, [(node_id, "true")])
+
+    if statement.get("hasElse"):
+        else_end = build_statement(children[2], graph, source, [(node_id, "false")])
+    else:
+        # Без else ложный переход ждёт следующую инструкцию после if
+        else_end = [(node_id, "false")]
+
+    return then_end + else_end
+
     
 
 
@@ -54,32 +80,32 @@ def build_statement(
     statement: dict,
     graph: Graph,
     source: bytes,
-    previous: str,
-) -> str | None:
+    previous: PendingEdges,
+) -> PendingEdges:
+    if not previous:
+        return []
+
     node_id = f"node_{len(graph.nodes)}"
     match statement.get("kind"):
         case "DeclStmt":
             # Добавить вершину объявления
-            build_decl_stmt(statement, graph, source, previous, node_id)
-            return node_id
+            return build_decl_stmt(statement, graph, source, previous, node_id)
         
         case "ReturnStmt":
             # Добавить вершину возврата и переход к exit
-            build_return_stmt(statement, graph, source, previous, node_id)
-            return None
+            return build_return_stmt(statement, graph, source, previous, node_id)
         
         case "IfStmt":
             # Построить условие и ветки
-            build_if_stmt(statement, graph, source, previous, node_id)
-            return
+            return build_if_stmt(statement, graph, source, previous, node_id)
         
         case "CompoundStmt":
             # Последовательно обработать инструкции блока
             for child in statement.get("inner", []):
                 previous = build_statement(child, graph, source, previous)
 
-                if previous is None:
-                    return None
+                if not previous:
+                    return []
             
             return previous
         
@@ -96,6 +122,8 @@ def build_cfg(function_ast: dict, source: bytes) -> Graph:
     function_type = function_ast["type"]["qualType"]
     graph.nodes["entry"] = f"Вход: {name}: {function_type}"
     graph.nodes["exit"] = "Выход"
+    graph.shapes["entry"] = "ellipse"
+    graph.shapes["exit"] = "ellipse"
    # print(graph)
 
     body = None
@@ -106,16 +134,16 @@ def build_cfg(function_ast: dict, source: bytes) -> Graph:
     if body is None:
         raise ValueError("У функции нет тела")
 
-    previous = "entry"
+    previous = [("entry", "")]
 
     for statement in body.get("inner", []):
         previous = build_statement(statement, graph, source, previous)
 
-        if previous is None:
+        if not previous:
             break
 
-    if previous is not None:
-        graph.edges.append((previous, "exit", ""))
+    for source_id, label in previous:
+        graph.edges.append((source_id, "exit", label))
 
 
     print(graph)
