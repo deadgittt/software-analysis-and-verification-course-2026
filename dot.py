@@ -1,0 +1,68 @@
+import json
+import subprocess
+import webbrowser
+from pathlib import Path
+
+from graph import Graph
+
+
+def to_dot(graph: Graph, title: str = "Graph") -> str:
+    def quote(value: str) -> str:
+        return json.dumps(value, ensure_ascii=False)
+
+    lines = [
+        "digraph G {",
+        f"    graph [label={quote(title)}, labelloc=t, rankdir=TB];",
+        '    node [shape=box, fontname="DejaVu Sans"];',
+        '    edge [fontname="DejaVu Sans"];',
+    ]
+
+    for node_id, label in graph.nodes.items():
+        lines.append(f"    {quote(node_id)} [label={quote(label)}];")
+
+    for source, target, label in graph.edges:
+        if source not in graph.nodes or target not in graph.nodes:
+            raise ValueError(f"Ребро ссылается на отсутствующую вершину: {source} -> {target}")
+        lines.append(f"    {quote(source)} -> {quote(target)} [label={quote(label)}];")
+
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def draw_graph(
+    graph: Graph,
+    output: Path,
+    title: str = "Graph",
+    view: bool = False,
+) -> Path:
+    output = Path(output)
+    image_format = output.suffix.lower().removeprefix(".")
+    if image_format not in ("dot", "svg", "png"):
+        raise ValueError("Укажите расширение .dot, .svg или .png")
+    if view and image_format == "dot":
+        raise ValueError("Для просмотра выберите .svg или .png")
+
+    dot_text = to_dot(graph, title)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    dot_path = output.with_suffix(".dot")
+    dot_path.write_text(dot_text, encoding="utf-8")
+
+    if image_format != "dot":
+        try:
+            subprocess.run(
+                ["dot", f"-T{image_format}", str(dot_path), "-o", str(output)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        except FileNotFoundError as error:
+            raise RuntimeError(
+                f"Graphviz (команда dot) не найден. DOT сохранён: {dot_path}"
+            ) from error
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(f"Graphviz: {error.stderr.strip()}") from error
+
+    if view:
+        webbrowser.open(output.resolve().as_uri())
+
+    return output

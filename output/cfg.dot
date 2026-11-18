@@ -1,0 +1,12 @@
+digraph G {
+    graph [label="CFG: main", labelloc=t, rankdir=TB];
+    node [shape=box, fontname="DejaVu Sans"];
+    edge [fontname="DejaVu Sans"];
+    "entry" [label="Вход: main: int ()"];
+    "exit" [label="Выход"];
+    "node_2" [label="int x = 0;"];
+    "node_3" [label="return x"];
+    "entry" -> "node_2" [label=""];
+    "node_2" -> "node_3" [label=""];
+    "node_3" -> "exit" [label=""];
+}
