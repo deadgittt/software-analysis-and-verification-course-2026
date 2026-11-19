@@ -49,7 +49,7 @@ def build_if_stmt(
     node_id: str,
 ) -> PendingEdges:
     if any(statement.get(flag) for flag in ("hasInit", "hasVar", "isConstexpr", "isConsteval")):
-        raise NotImplementedError("Пока поддерживается обычный if с выражением в условии")
+        raise NotImplementedError("Пока поддерживается обычный if с выражением в условии и такой же if-else, if-else-if")
 
     children = statement["inner"]
     expected_count = 3 if statement.get("hasElse") else 2
@@ -66,14 +66,47 @@ def build_if_stmt(
     then_end = build_statement(then_statement, graph, source, [(node_id, "true")])
 
     if statement.get("hasElse"):
-        else_end = build_statement(children[2], graph, source, [(node_id, "false")])
+        else_statement = children[2]
+        else_end = build_statement(else_statement, graph, source, [(node_id, "false")])
     else:
         # Без else ложный переход ждёт следующую инструкцию после if
         else_end = [(node_id, "false")]
 
     return then_end + else_end
 
-    
+
+def build_operator_stmt(
+    statement: dict,
+    graph: Graph,
+    source: bytes,
+    previous: PendingEdges,
+    node_id: str,
+) -> PendingEdges:
+    graph.nodes[node_id] = node_text(statement, source)
+
+    for source_id, label in previous:
+        graph.edges.append((source_id, node_id, label)) # добавление веток из прошлых вершин в данную
+    return [(node_id, "")]
+
+
+def build_conditional_operator(
+    statement: dict,
+    graph: Graph,
+    source: bytes,
+    previous: PendingEdges,
+    node_id: str,
+) -> PendingEdges:
+    condition, true_expression, false_expression = statement["inner"]
+
+    graph.nodes[node_id] = node_text(condition, source)
+    graph.shapes[node_id] = "diamond"
+    for source_id, label in previous:
+        graph.edges.append((source_id, node_id, label))
+
+    true_end = build_statement(true_expression, graph, source, [(node_id, "true")])
+    false_end = build_statement(false_expression, graph, source, [(node_id, "false")])
+
+    return true_end + false_end
 
 
 def build_statement(
@@ -108,7 +141,13 @@ def build_statement(
                     return []
             
             return previous
-        
+
+        case "BinaryOperator" | "CompoundAssignOperator" | "UnaryOperator":
+            return build_operator_stmt(statement, graph, source, previous, node_id)
+
+        case "ConditionalOperator":
+            return build_conditional_operator(statement, graph, source, previous, node_id)
+
         case _:
             raise NotImplementedError(f"Стейтмент пока не поддерживается: {statement.get("kind")}")
 
