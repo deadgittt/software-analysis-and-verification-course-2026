@@ -15,5 +15,5 @@ int check_logic() {
     int y = 0;
     y = x > 0 && x > 1 ? x : -x;     // BinaryOperator = ConditionalOperator
 
-    return y;
+    return x > 0 ? x : -x;
 }

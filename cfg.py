@@ -36,10 +36,22 @@ def build_return_stmt(
     previous: PendingEdges,
     node_id: str,
 ) -> PendingEdges:
-    graph.nodes[node_id] = node_text(statement, source)
-    for source_id, label in previous:
-        graph.edges.append((source_id, node_id, label)) # добавление веток из прошлых вершин в данную
-    graph.edges.append((node_id, "exit", ""))   # добавление ветки из ретурн-вершины в вершину exit
+    children = statement.get("inner", [])
+    label = "return"
+
+    if children:
+        previous, value = build_expression(
+            children[0], graph, source, previous
+        )
+        label = f"return {value}"
+
+    node_id = f"node_{len(graph.nodes)}"
+    graph.nodes[node_id] = label
+
+    for source_id, edge_label in previous:
+        graph.edges.append((source_id, node_id, edge_label))
+
+    graph.edges.append((node_id, "exit", ""))
     return []
 
 
