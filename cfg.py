@@ -1,3 +1,5 @@
+from dataclasses import dataclass, field
+
 from graph import Graph
 from clang_ast import (
     find_function,
@@ -6,6 +8,12 @@ from clang_ast import (
 
 # Переходы к следующей инструкции: (ID исходной вершины, подпись ребра)
 PendingEdges = list[tuple[str, str]]
+
+
+@dataclass
+class LoopContext:
+    continue_target: str
+    break_edges: PendingEdges = field(default_factory=list)
 
 
 def node_text(node: dict, source: bytes) -> str:
@@ -86,6 +94,7 @@ def build_if_stmt(
     source: bytes,
     previous: PendingEdges,
     node_id: str,
+    loop_context: LoopContext | None = None,
 ) -> PendingEdges:
     if any(statement.get(flag) for flag in ("hasInit", "hasVar", "isConstexpr", "isConsteval")):
         raise NotImplementedError("Пока поддерживается обычный if с выражением в условии и такой же if-else, if-else-if")
@@ -108,11 +117,15 @@ def build_if_stmt(
     for source_id, label in previous:
         graph.edges.append((source_id, node_id, label))
 
-    then_end = build_statement(then_statement, graph, source, [(node_id, "true")])
+    then_end = build_statement(
+        then_statement, graph, source, [(node_id, "true")], loop_context
+    )
 
     if statement.get("hasElse"):
         else_statement = children[2]
-        else_end = build_statement(else_statement, graph, source, [(node_id, "false")])
+        else_end = build_statement(
+            else_statement, graph, source, [(node_id, "false")], loop_context
+        )
     else:
         # Без else ложный переход ждёт следующую инструкцию после if
         else_end = [(node_id, "false")]
@@ -141,11 +154,13 @@ def build_while_stmt(
     for source_id, label in previous:
         graph.edges.append((source_id, node_id, label))
 
-    body_end = build_statement(body, graph, source, [(node_id, "true")])
+    # У каждого вложенного цикла собственные цели break и continue.
+    loop_context = LoopContext(continue_target=condition_entry)
+    body_end = build_statement(body, graph, source, [(node_id, "true")], loop_context)
     for source_id, label in body_end:
         graph.edges.append((source_id, condition_entry, label))
 
-    return [(node_id, "false")]
+    return [(node_id, "false")] + loop_context.break_edges
 
 
 def build_operator_stmt(
@@ -239,6 +254,7 @@ def build_statement(
     graph: Graph,
     source: bytes,
     previous: PendingEdges,
+    loop_context: LoopContext | None = None,
 ) -> PendingEdges:
     if not previous:
         return []
@@ -255,10 +271,24 @@ def build_statement(
         
         case "IfStmt":
             # Построить условие и ветки
-            return build_if_stmt(statement, graph, source, previous, node_id)
+            return build_if_stmt(statement, graph, source, previous, node_id, loop_context)
 
         case "WhileStmt":
             return build_while_stmt(statement, graph, source, previous)
+
+        case "BreakStmt" | "ContinueStmt":
+            if loop_context is None:
+                raise ValueError("break и continue должны находиться внутри цикла")
+
+            graph.nodes[node_id] = node_text(statement, source)
+            for source_id, label in previous:
+                graph.edges.append((source_id, node_id, label))
+
+            if statement["kind"] == "BreakStmt":
+                loop_context.break_edges.append((node_id, ""))
+            else:
+                graph.edges.append((node_id, loop_context.continue_target, ""))
+            return []
 
         case "NullStmt":
             # Пустая инструкция, например тело while (condition);
@@ -267,7 +297,7 @@ def build_statement(
         case "CompoundStmt":
             # Последовательно обработать инструкции блока
             for child in statement.get("inner", []):
-                previous = build_statement(child, graph, source, previous)
+                previous = build_statement(child, graph, source, previous, loop_context)
 
                 if not previous:
                     return []
