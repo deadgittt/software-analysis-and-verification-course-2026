@@ -120,6 +120,34 @@ def build_if_stmt(
     return then_end + else_end
 
 
+def build_while_stmt(
+    statement: dict,
+    graph: Graph,
+    source: bytes,
+    previous: PendingEdges,
+) -> PendingEdges:
+    children = statement["inner"]
+    if statement.get("hasVar") or len(children) != 2:
+        raise NotImplementedError("Пока поддерживается while с выражением в условии")
+    condition, body = children
+
+    # Возвращаемся к началу вычисления условия, включая вложенные тернарники.
+    condition_entry = f"node_{len(graph.nodes)}"
+    previous, condition_value = build_expression(condition, graph, source, previous)
+
+    node_id = f"node_{len(graph.nodes)}"
+    graph.nodes[node_id] = condition_value
+    graph.shapes[node_id] = "diamond"
+    for source_id, label in previous:
+        graph.edges.append((source_id, node_id, label))
+
+    body_end = build_statement(body, graph, source, [(node_id, "true")])
+    for source_id, label in body_end:
+        graph.edges.append((source_id, condition_entry, label))
+
+    return [(node_id, "false")]
+
+
 def build_operator_stmt(
     statement: dict,
     graph: Graph,
@@ -228,6 +256,13 @@ def build_statement(
         case "IfStmt":
             # Построить условие и ветки
             return build_if_stmt(statement, graph, source, previous, node_id)
+
+        case "WhileStmt":
+            return build_while_stmt(statement, graph, source, previous)
+
+        case "NullStmt":
+            # Пустая инструкция, например тело while (condition);
+            return previous
         
         case "CompoundStmt":
             # Последовательно обработать инструкции блока
