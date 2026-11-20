@@ -72,7 +72,13 @@ def build_if_stmt(
     condition = children[0]
     then_statement = children[1]
 
-    graph.nodes[node_id] = node_text(condition, source)
+    previous, condition_value = build_expression(
+        condition, graph, source, previous
+    )
+
+    node_id = f"node_{len(graph.nodes)}"
+    graph.nodes[node_id] = condition_value
+
     graph.shapes[node_id] = "diamond"
     for source_id, label in previous:
         graph.edges.append((source_id, node_id, label))
