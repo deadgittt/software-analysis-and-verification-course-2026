@@ -28,6 +28,7 @@ def build_decl_stmt(
         graph.edges.append((source_id, node_id, label))
     return [(node_id, "")]
 
+
 def build_return_stmt(
     statement: dict,
     graph: Graph,
@@ -40,6 +41,7 @@ def build_return_stmt(
         graph.edges.append((source_id, node_id, label)) # добавление веток из прошлых вершин в данную
     graph.edges.append((node_id, "exit", ""))   # добавление ветки из ретурн-вершины в вершину exit
     return []
+
 
 def build_if_stmt(
     statement: dict,
@@ -80,13 +82,56 @@ def build_operator_stmt(
     graph: Graph,
     source: bytes,
     previous: PendingEdges,
-    node_id: str,
 ) -> PendingEdges:
-    graph.nodes[node_id] = node_text(statement, source)
+    previous, value = build_expression(statement, graph, source, previous)
+
+    # Вычисление вложенного выражения могло добавить новые вершины.
+    node_id = f"node_{len(graph.nodes)}"
+    graph.nodes[node_id] = value
 
     for source_id, label in previous:
         graph.edges.append((source_id, node_id, label)) # добавление веток из прошлых вершин в данную
     return [(node_id, "")]
+
+
+def has_conditional_operator(expression: dict) -> bool:
+    if expression.get("kind") == "ConditionalOperator":
+        return True
+    return any(has_conditional_operator(child) for child in expression.get("inner", []))
+
+
+def build_expression(
+    expression: dict,
+    graph: Graph,
+    source: bytes,
+    previous: PendingEdges,
+) -> tuple[PendingEdges, str]:
+    """Раскрывает тернарники; возвращает переходы и текст оставшегося выражения."""
+    kind = expression.get("kind")
+
+    if kind in ("ImplicitCastExpr", "ParenExpr"):
+        pending, value = build_expression(expression["inner"][0], graph, source, previous)
+        if kind == "ParenExpr":
+            value = f"({value})"
+        return pending, value
+
+    if kind == "ConditionalOperator":
+        return build_conditional_operator(expression, graph, source, previous)
+
+    if kind == "BinaryOperator" and expression.get("opcode") == "=":
+        left, right = expression["inner"]
+        if has_conditional_operator(left):
+            raise NotImplementedError("Тернарник слева от присваивания пока не поддерживается")
+        pending, value = build_expression(right, graph, source, previous)
+        return pending, f"{node_text(left, source)} = {value}"
+
+    if has_conditional_operator(expression):
+        raise NotImplementedError(
+            "Пока тернарник раскрывается только отдельно, в скобках или справа от ="
+        )
+
+    # Простые выражения пока не дробим: их вычислит использующая вершина.
+    return previous, node_text(expression, source)
 
 
 def build_conditional_operator(
@@ -94,19 +139,28 @@ def build_conditional_operator(
     graph: Graph,
     source: bytes,
     previous: PendingEdges,
-    node_id: str,
-) -> PendingEdges:
+) -> tuple[PendingEdges, str]:
     condition, true_expression, false_expression = statement["inner"]
 
-    graph.nodes[node_id] = node_text(condition, source)
+    previous, condition_value = build_expression(condition, graph, source, previous)
+    node_id = f"node_{len(graph.nodes)}"
+    graph.nodes[node_id] = condition_value
     graph.shapes[node_id] = "diamond"
     for source_id, label in previous:
         graph.edges.append((source_id, node_id, label))
 
-    true_end = build_statement(true_expression, graph, source, [(node_id, "true")])
-    false_end = build_statement(false_expression, graph, source, [(node_id, "false")])
+    # Обе ветки записывают выбранное значение в одно временное имя графа.
+    result = f"tmp_{node_id}"
+    pending = []
+    for expression, label in ((true_expression, "true"), (false_expression, "false")):
+        branch_end, value = build_expression(expression, graph, source, [(node_id, label)])
+        value_id = f"node_{len(graph.nodes)}"
+        graph.nodes[value_id] = f"{result} = {value}"
+        for source_id, edge_label in branch_end:
+            graph.edges.append((source_id, value_id, edge_label))
+        pending.append((value_id, ""))
 
-    return true_end + false_end
+    return pending, result
 
 
 def build_statement(
@@ -142,11 +196,12 @@ def build_statement(
             
             return previous
 
-        case "BinaryOperator" | "CompoundAssignOperator" | "UnaryOperator":
-            return build_operator_stmt(statement, graph, source, previous, node_id)
+        case "BinaryOperator" | "CompoundAssignOperator" | "UnaryOperator" | "CallExpr" | "ParenExpr" | "ImplicitCastExpr":
+            return build_operator_stmt(statement, graph, source, previous)
 
         case "ConditionalOperator":
-            return build_conditional_operator(statement, graph, source, previous, node_id)
+            pending, value = build_expression(statement, graph, source, previous)
+            return pending
 
         case _:
             raise NotImplementedError(f"Стейтмент пока не поддерживается: {statement.get("kind")}")
