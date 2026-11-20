@@ -23,10 +23,35 @@ def build_decl_stmt(
     previous: PendingEdges,
     node_id: str,
 ) -> PendingEdges:
-    graph.nodes[node_id] = node_text(statement, source)
-    for source_id, label in previous:
-        graph.edges.append((source_id, node_id, label))
-    return [(node_id, "")]
+    for variable in statement.get("inner", []):
+        if variable.get("kind") != "VarDecl":
+            raise NotImplementedError("Пока поддерживаются только объявления переменных")
+
+        variable_type = variable["type"]["qualType"]
+        name = variable["name"]
+        label = f"{variable_type} {name}"
+
+        init = variable.get("init")
+
+        if init is not None:
+            if init != "c":
+                raise NotImplementedError("Пока поддерживается инициализация через =")
+
+            expression = variable["inner"][-1]
+            previous, value = build_expression(
+                expression, graph, source, previous
+            )
+            label += f" = {value}"
+
+        node_id = f"node_{len(graph.nodes)}"
+        graph.nodes[node_id] = label + ";"
+
+        for source_id, edge_label in previous:
+            graph.edges.append((source_id, node_id, edge_label))
+
+        previous = [(node_id, "")]
+
+    return previous
 
 
 def build_return_stmt(
@@ -124,7 +149,7 @@ def build_expression(
     source: bytes,
     previous: PendingEdges,
 ) -> tuple[PendingEdges, str]:
-    """Раскрывает тернарники; возвращает переходы и текст оставшегося выражения."""
+    """Раскрывает тернарники; возвращает переходы и текст оставшегося выражения"""
     kind = expression.get("kind")
 
     if kind in ("ImplicitCastExpr", "ParenExpr"):
