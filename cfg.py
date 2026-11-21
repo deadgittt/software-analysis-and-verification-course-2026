@@ -209,6 +209,41 @@ def build_for_stmt(
     return false_edges + loop_context.break_edges
 
 
+def build_do_stmt(
+    statement: dict,
+    graph: Graph,
+    source: bytes,
+    previous: PendingEdges,
+) -> PendingEdges:
+    children = statement["inner"]
+    if len(children) != 2:
+        raise NotImplementedError("Неподдерживаемая структура DoStmt")
+    body, condition = children
+
+    # Первый вход и повторные итерации начинаются с тела
+    body_entry = f"node_{len(graph.nodes)}"
+    loop_context = LoopContext()
+    body_end = build_statement(body, graph, source, previous, loop_context)
+
+    condition_previous = body_end + loop_context.continue_edges
+    if not condition_previous:
+        # Все пути тела завершились break'ом, return'ом или бесконечным циклом
+        return loop_context.break_edges
+
+    condition_previous, condition_value = build_expression(
+        condition, graph, source, condition_previous
+    )
+    node_id = f"node_{len(graph.nodes)}"
+    graph.nodes[node_id] = condition_value
+    graph.shapes[node_id] = "diamond"
+    for source_id, label in condition_previous:
+        graph.edges.append((source_id, node_id, label))
+
+    # При пустом теле body_entry совпадёт с началом вычисления условия
+    graph.edges.append((node_id, body_entry, "true"))
+    return [(node_id, "false")] + loop_context.break_edges
+
+
 def build_operator_stmt(
     statement: dict,
     graph: Graph,
@@ -324,6 +359,9 @@ def build_statement(
 
         case "ForStmt":
             return build_for_stmt(statement, graph, source, previous)
+
+        case "DoStmt":
+            return build_do_stmt(statement, graph, source, previous)
 
         case "BreakStmt" | "ContinueStmt":
             if loop_context is None:
