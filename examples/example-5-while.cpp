@@ -5,6 +5,7 @@ int check_while() {
         if (x == 5) continue;
         ++x;
         if (x == 15) break;
+        x--;
     }
     return x;
 }

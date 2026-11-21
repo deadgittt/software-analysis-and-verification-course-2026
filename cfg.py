@@ -12,8 +12,8 @@ PendingEdges = list[tuple[str, str]]
 
 @dataclass
 class LoopContext:
-    continue_target: str
     break_edges: PendingEdges = field(default_factory=list)
+    continue_edges: PendingEdges = field(default_factory=list)
 
 
 def node_text(node: dict, source: bytes) -> str:
@@ -155,12 +155,58 @@ def build_while_stmt(
         graph.edges.append((source_id, node_id, label))
 
     # У каждого вложенного цикла собственные цели break и continue.
-    loop_context = LoopContext(continue_target=condition_entry)
+    loop_context = LoopContext()
     body_end = build_statement(body, graph, source, [(node_id, "true")], loop_context)
-    for source_id, label in body_end:
+    for source_id, label in body_end + loop_context.continue_edges:
         graph.edges.append((source_id, condition_entry, label))
 
     return [(node_id, "false")] + loop_context.break_edges
+
+
+def build_for_stmt(
+    statement: dict,
+    graph: Graph,
+    source: bytes,
+    previous: PendingEdges,
+) -> PendingEdges:
+    children = statement["inner"]
+    if len(children) != 5:
+        raise NotImplementedError("Неподдерживаемая структура ForStmt")
+
+    # Пустые части for представлены пустыми словарями, позиции сохраняем
+    init, condition_variable, condition, increment, body = children
+    if condition_variable:
+        raise NotImplementedError("Пока поддерживается for с выражением в условии")
+
+    if init:
+        previous = build_statement(init, graph, source, previous)
+
+    condition_entry = f"node_{len(graph.nodes)}"
+    if condition:
+        previous, condition_value = build_expression(condition, graph, source, previous)
+    else:
+        # for (;;) имеет неявное истинное условие и не имеет ложного выхода
+        condition_value = "true"
+
+    node_id = f"node_{len(graph.nodes)}"
+    graph.nodes[node_id] = condition_value
+    graph.shapes[node_id] = "diamond"
+    for source_id, label in previous:
+        graph.edges.append((source_id, node_id, label))
+
+    loop_context = LoopContext()
+    body_end = build_statement(body, graph, source, [(node_id, "true")], loop_context)
+    iteration_end = body_end + loop_context.continue_edges
+
+    # continue проходит через шаг; break и return шаг не выполняют
+    if increment and iteration_end:
+        iteration_end = build_statement(increment, graph, source, iteration_end)
+
+    for source_id, label in iteration_end:
+        graph.edges.append((source_id, condition_entry, label))
+
+    false_edges = [(node_id, "false")] if condition else []
+    return false_edges + loop_context.break_edges
 
 
 def build_operator_stmt(
@@ -276,6 +322,9 @@ def build_statement(
         case "WhileStmt":
             return build_while_stmt(statement, graph, source, previous)
 
+        case "ForStmt":
+            return build_for_stmt(statement, graph, source, previous)
+
         case "BreakStmt" | "ContinueStmt":
             if loop_context is None:
                 raise ValueError("break и continue должны находиться внутри цикла")
@@ -287,7 +336,7 @@ def build_statement(
             if statement["kind"] == "BreakStmt":
                 loop_context.break_edges.append((node_id, ""))
             else:
-                graph.edges.append((node_id, loop_context.continue_target, ""))
+                loop_context.continue_edges.append((node_id, ""))
             return []
 
         case "NullStmt":
