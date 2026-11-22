@@ -11,9 +11,27 @@ PendingEdges = list[tuple[str, str]]
 
 
 @dataclass
+class FunctionContext:
+    # ID объявления метки в AST -> ID вершины CFG.
+    label_nodes: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 class LoopContext:
     break_edges: PendingEdges = field(default_factory=list)
     continue_edges: PendingEdges = field(default_factory=list)
+
+
+def collect_labels(node: dict, graph: Graph, context: FunctionContext) -> None:
+    if node.get("kind") == "LabelStmt":
+        decl_id = node["declId"]
+        if decl_id not in context.label_nodes:
+            node_id = f"label_{len(context.label_nodes)}"
+            context.label_nodes[decl_id] = node_id
+            graph.nodes[node_id] = f"{node['name']}:"
+
+    for child in node.get("inner", []):
+        collect_labels(child, graph, context)
 
 
 def node_text(node: dict, source: bytes) -> str:
@@ -391,6 +409,10 @@ def build_statement(
             
             return previous
 
+        case "GotoStmt":
+            pass
+
+
         case "BinaryOperator" | "CompoundAssignOperator" | "UnaryOperator" | "CallExpr" | "ParenExpr" | "ImplicitCastExpr":
             return build_operator_stmt(statement, graph, source, previous)
 
@@ -422,6 +444,9 @@ def build_cfg(function_ast: dict, source: bytes) -> Graph:
             break
     if body is None:
         raise ValueError("У функции нет тела")
+
+    function_context = FunctionContext()
+    collect_labels(body, graph, function_context)
 
     previous = [("entry", "")]
 
