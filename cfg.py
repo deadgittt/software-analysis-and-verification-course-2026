@@ -17,9 +17,14 @@ class FunctionContext:
 
 
 @dataclass
-class LoopContext:
+class BreakContext:
     break_edges: PendingEdges = field(default_factory=list)
+
+
+@dataclass
+class ContinueContext:
     continue_edges: PendingEdges = field(default_factory=list)
+
 
 
 def collect_labels(node: dict, graph: Graph, context: FunctionContext) -> None:
@@ -112,8 +117,9 @@ def build_if_stmt(
     source: bytes,
     previous: PendingEdges,
     node_id: str,
-    loop_context: LoopContext | None = None,
+    continue_context: ContinueContext | None = None,
     function_context: FunctionContext | None = None,
+    break_context: BreakContext | None = None,
 ) -> PendingEdges:
     if any(statement.get(flag) for flag in ("hasInit", "hasVar", "isConstexpr", "isConsteval")):
         raise NotImplementedError("Пока поддерживается обычный if с выражением в условии и такой же if-else, if-else-if")
@@ -137,13 +143,15 @@ def build_if_stmt(
         graph.edges.append((source_id, node_id, label))
 
     then_end = build_statement(
-        then_statement, graph, source, [(node_id, "true")], loop_context, function_context
+        then_statement, graph, source, [(node_id, "true")], continue_context, function_context,
+        break_context=break_context,
     )
 
     if statement.get("hasElse"):
         else_statement = children[2]
         else_end = build_statement(
-            else_statement, graph, source, [(node_id, "false")], loop_context, function_context
+            else_statement, graph, source, [(node_id, "false")], continue_context, function_context,
+            break_context=break_context,
         )
     else:
         # Без else ложный переход ждёт следующую инструкцию после if
@@ -174,15 +182,17 @@ def build_while_stmt(
     for source_id, label in previous:
         graph.edges.append((source_id, node_id, label))
 
-    # У каждого вложенного цикла собственные цели break и continue.
-    loop_context = LoopContext()
+    # У каждого вложенного цикла собственные контексты break и continue.
+    break_context = BreakContext()
+    continue_context = ContinueContext()
     body_end = build_statement(
-        body, graph, source, [(node_id, "true")], loop_context, function_context
+        body, graph, source, [(node_id, "true")], continue_context, function_context,
+        break_context=break_context,
     )
-    for source_id, label in body_end + loop_context.continue_edges:
+    for source_id, label in body_end + continue_context.continue_edges:
         graph.edges.append((source_id, condition_entry, label))
 
-    return [(node_id, "false")] + loop_context.break_edges
+    return [(node_id, "false")] + break_context.break_edges
 
 
 def build_for_stmt(
@@ -217,11 +227,13 @@ def build_for_stmt(
     for source_id, label in previous:
         graph.edges.append((source_id, node_id, label))
 
-    loop_context = LoopContext()
+    break_context = BreakContext()
+    continue_context = ContinueContext()
     body_end = build_statement(
-        body, graph, source, [(node_id, "true")], loop_context, function_context
+        body, graph, source, [(node_id, "true")], continue_context, function_context,
+        break_context=break_context,
     )
-    iteration_end = body_end + loop_context.continue_edges
+    iteration_end = body_end + continue_context.continue_edges
 
     # continue проходит через шаг; break и return шаг не выполняют
     if increment and iteration_end:
@@ -233,7 +245,7 @@ def build_for_stmt(
         graph.edges.append((source_id, condition_entry, label))
 
     false_edges = [(node_id, "false")] if condition else []
-    return false_edges + loop_context.break_edges
+    return false_edges + break_context.break_edges
 
 
 def build_do_stmt(
@@ -250,13 +262,17 @@ def build_do_stmt(
 
     # Первый вход и повторные итерации начинаются с тела
     body_entry = f"node_{len(graph.nodes)}"
-    loop_context = LoopContext()
-    body_end = build_statement(body, graph, source, previous, loop_context, function_context)
+    break_context = BreakContext()
+    continue_context = ContinueContext()
+    body_end = build_statement(
+        body, graph, source, previous, continue_context, function_context,
+        break_context=break_context,
+    )
 
-    condition_previous = body_end + loop_context.continue_edges
+    condition_previous = body_end + continue_context.continue_edges
     if not condition_previous:
         # Все пути тела завершились break'ом, return'ом или бесконечным циклом
-        return loop_context.break_edges
+        return break_context.break_edges
 
     condition_previous, condition_value = build_expression(
         condition, graph, source, condition_previous
@@ -269,7 +285,7 @@ def build_do_stmt(
 
     # При пустом теле body_entry совпадёт с началом вычисления условия
     graph.edges.append((node_id, body_entry, "true"))
-    return [(node_id, "false")] + loop_context.break_edges
+    return [(node_id, "false")] + break_context.break_edges
 
 
 def build_operator_stmt(
@@ -379,8 +395,9 @@ def build_label_stmt(
     graph: Graph,
     source: bytes,
     previous: PendingEdges,
-    loop_context: LoopContext | None,
+    continue_context: ContinueContext | None,
     function_context: FunctionContext,
+    break_context: BreakContext | None = None,
 ) -> PendingEdges:
     label_id = function_context.label_nodes[statement["declId"]]
     for source_id, label in previous:
@@ -388,7 +405,7 @@ def build_label_stmt(
 
     return build_statement(
         statement["inner"][0], graph, source, [(label_id, "")],
-        loop_context, function_context,
+        continue_context, function_context, break_context=break_context,
     )
 
 
@@ -419,8 +436,9 @@ def build_statement(
     graph: Graph,
     source: bytes,
     previous: PendingEdges,
-    loop_context: LoopContext | None = None,
+    continue_context: ContinueContext | None = None,
     function_context: FunctionContext | None = None,
+    break_context: BreakContext | None = None,
 ) -> PendingEdges:
     # Пустой previous прекращает текущий путь, но не поиск меток дальше в AST.
     node_id = f"node_{len(graph.nodes)}"
@@ -436,7 +454,8 @@ def build_statement(
         case "IfStmt":
             # Построить условие и ветки
             return build_if_stmt(
-                statement, graph, source, previous, node_id, loop_context, function_context
+                statement, graph, source, previous, node_id, continue_context, function_context,
+                break_context=break_context,
             )
 
         case "WhileStmt":
@@ -449,17 +468,20 @@ def build_statement(
             return build_do_stmt(statement, graph, source, previous, function_context)
 
         case "BreakStmt" | "ContinueStmt":
-            if loop_context is None:
-                raise ValueError("break и continue должны находиться внутри цикла")
+            if statement["kind"] == "BreakStmt":
+                if break_context is None:
+                    raise ValueError("break должен находиться внутри цикла или switch")
+                jump_edges = break_context.break_edges
+            else:
+                if continue_context is None:
+                    raise ValueError("continue должен находиться внутри цикла")
+                jump_edges = continue_context.continue_edges
 
             graph.nodes[node_id] = node_text(statement, source)
             for source_id, label in previous:
                 graph.edges.append((source_id, node_id, label))
 
-            if statement["kind"] == "BreakStmt":
-                loop_context.break_edges.append((node_id, ""))
-            else:
-                loop_context.continue_edges.append((node_id, ""))
+            jump_edges.append((node_id, ""))
             return []
 
         case "NullStmt":
@@ -470,7 +492,8 @@ def build_statement(
             # Последовательно обработать инструкции блока
             for child in statement.get("inner", []):
                 previous = build_statement(
-                    child, graph, source, previous, loop_context, function_context
+                    child, graph, source, previous, continue_context, function_context,
+                    break_context=break_context,
                 )
             
             return previous
@@ -484,7 +507,8 @@ def build_statement(
             if function_context is None:
                 raise ValueError("Для метки требуется контекст функции")
             return build_label_stmt(
-                statement, graph, source, previous, loop_context, function_context
+                statement, graph, source, previous, continue_context, function_context,
+                break_context=break_context,
             )
 
         case "BinaryOperator" | "CompoundAssignOperator" | "UnaryOperator" | "CallExpr" | "ParenExpr" | "ImplicitCastExpr":
