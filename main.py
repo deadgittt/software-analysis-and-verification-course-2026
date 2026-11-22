@@ -8,6 +8,7 @@ from clang_ast import (
 )
 
 from cfg import build_cfg
+from basic_blocks import merge_basic_blocks
 from dot import draw_graph
 
 
@@ -20,6 +21,10 @@ def main():
         help="Путь для графа (.svg, .png или .dot), по умолчанию output/cfg.svg",
     )
     parser.add_argument("--view", action="store_true", help="Открыть изображение графа")
+    parser.add_argument(
+        "--no-merge", action="store_true",
+        help="Не объединять последовательные инструкции в базовые блоки",
+    )
     args = parser.parse_args()
 
     ast = parse_cpp(args.source)
@@ -27,6 +32,9 @@ def main():
 
     source = args.source.read_bytes()
     cfg = build_cfg(function, source)
+    if not args.no_merge:
+        cfg = merge_basic_blocks(cfg)
+    print(cfg)
     try:
         output = draw_graph(cfg, args.output, title=f"CFG: {args.function}", view=args.view)
     except (OSError, ValueError, RuntimeError) as error:

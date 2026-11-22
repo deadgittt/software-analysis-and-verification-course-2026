@@ -40,6 +40,7 @@ def collect_labels(node: dict, graph: Graph, context: FunctionContext) -> None:
             node_id = f"label_{len(context.label_nodes)}"
             context.label_nodes[decl_id] = node_id
             graph.nodes[node_id] = f"{node['name']}:"
+            graph.kinds[node_id] = "LabelStmt"
 
     for child in node.get("inner", []):
         collect_labels(child, graph, context)
@@ -82,6 +83,7 @@ def build_decl_stmt(
 
         node_id = f"node_{len(graph.nodes)}"
         graph.nodes[node_id] = label + ";"
+        graph.kinds[node_id] = "DeclStmt"
 
         for source_id, edge_label in previous:
             graph.edges.append((source_id, node_id, edge_label))
@@ -109,6 +111,7 @@ def build_return_stmt(
 
     node_id = f"node_{len(graph.nodes)}"
     graph.nodes[node_id] = label
+    graph.kinds[node_id] = "ReturnStmt"
 
     for source_id, edge_label in previous:
         graph.edges.append((source_id, node_id, edge_label))
@@ -144,6 +147,7 @@ def build_if_stmt(
 
     node_id = f"node_{len(graph.nodes)}"
     graph.nodes[node_id] = condition_value
+    graph.kinds[node_id] = "IfStmt"
 
     graph.shapes[node_id] = "diamond"
     for source_id, label in previous:
@@ -186,6 +190,7 @@ def build_while_stmt(
 
     node_id = f"node_{len(graph.nodes)}"
     graph.nodes[node_id] = condition_value
+    graph.kinds[node_id] = "WhileStmt"
     graph.shapes[node_id] = "diamond"
     for source_id, label in previous:
         graph.edges.append((source_id, node_id, label))
@@ -232,6 +237,7 @@ def build_for_stmt(
 
     node_id = f"node_{len(graph.nodes)}"
     graph.nodes[node_id] = condition_value
+    graph.kinds[node_id] = "ForStmt"
     graph.shapes[node_id] = "diamond"
     for source_id, label in previous:
         graph.edges.append((source_id, node_id, label))
@@ -289,6 +295,7 @@ def build_do_stmt(
     )
     node_id = f"node_{len(graph.nodes)}"
     graph.nodes[node_id] = condition_value
+    graph.kinds[node_id] = "DoStmt"
     graph.shapes[node_id] = "diamond"
     for source_id, label in condition_previous:
         graph.edges.append((source_id, node_id, label))
@@ -314,6 +321,7 @@ def build_switch_stmt(
     previous, value = build_expression(condition, graph, source, previous)
     node_id = f"node_{len(graph.nodes)}"
     graph.nodes[node_id] = f"switch ({value})"
+    graph.kinds[node_id] = "SwitchStmt"
     graph.shapes[node_id] = "diamond"
     for source_id, label in previous:
         graph.edges.append((source_id, node_id, label))
@@ -372,6 +380,7 @@ def build_operator_stmt(
     # Вычисление вложенного выражения могло добавить новые вершины.
     node_id = f"node_{len(graph.nodes)}"
     graph.nodes[node_id] = value
+    graph.kinds[node_id] = statement["kind"]
 
     for source_id, label in previous:
         graph.edges.append((source_id, node_id, label)) # добавление веток из прошлых вершин в данную
@@ -429,6 +438,7 @@ def build_conditional_operator(
     previous, condition_value = build_expression(condition, graph, source, previous)
     node_id = f"node_{len(graph.nodes)}"
     graph.nodes[node_id] = condition_value
+    graph.kinds[node_id] = "ConditionalOperator"
     graph.shapes[node_id] = "diamond"
     for source_id, label in previous:
         graph.edges.append((source_id, node_id, label))
@@ -440,6 +450,7 @@ def build_conditional_operator(
         branch_end, value = build_expression(expression, graph, source, [(node_id, label)])
         value_id = f"node_{len(graph.nodes)}"
         graph.nodes[value_id] = f"{result} = {value}"
+        graph.kinds[value_id] = "ValueAssignment"
         for source_id, edge_label in branch_end:
             graph.edges.append((source_id, value_id, edge_label))
         pending.append((value_id, ""))
@@ -457,6 +468,7 @@ def build_goto_stmt(
 ) -> PendingEdges:
     target = function_context.label_nodes[statement["targetLabelDeclId"]]
     graph.nodes[node_id] = node_text(statement, source)
+    graph.kinds[node_id] = "GotoStmt"
     for source_id, label in previous:
         graph.edges.append((source_id, node_id, label))
     graph.edges.append((node_id, target, ""))
@@ -500,6 +512,7 @@ def remove_unreachable(graph: Graph) -> None:
 
     graph.nodes = {node_id: label for node_id, label in graph.nodes.items() if node_id in reachable}
     graph.shapes = {node_id: shape for node_id, shape in graph.shapes.items() if node_id in reachable}
+    graph.kinds = {node_id: kind for node_id, kind in graph.kinds.items() if node_id in reachable}
     graph.edges = [
         (source_id, target, label) for source_id, target, label in graph.edges
         if source_id in reachable and target in reachable
@@ -573,6 +586,7 @@ def build_statement(
                 jump_edges = continue_context.continue_edges
 
             graph.nodes[node_id] = node_text(statement, source)
+            graph.kinds[node_id] = statement["kind"]
             for source_id, label in previous:
                 graph.edges.append((source_id, node_id, label))
 
@@ -626,6 +640,8 @@ def build_cfg(function_ast: dict, source: bytes) -> Graph:
     function_type = function_ast["type"]["qualType"]
     graph.nodes["entry"] = f"Вход: {name}: {function_type}"
     graph.nodes["exit"] = "Выход"
+    graph.kinds["entry"] = "Entry"
+    graph.kinds["exit"] = "Exit"
     graph.shapes["entry"] = "ellipse"
     graph.shapes["exit"] = "ellipse"
    # print(graph)
@@ -650,7 +666,6 @@ def build_cfg(function_ast: dict, source: bytes) -> Graph:
 
 
     remove_unreachable(graph)
-    print(graph)
     return graph
 
 
