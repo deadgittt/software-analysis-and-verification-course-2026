@@ -26,6 +26,12 @@ class ContinueContext:
     continue_edges: PendingEdges = field(default_factory=list)
 
 
+@dataclass
+class SwitchContext:
+    node_id: str
+    has_default: bool = False
+
+
 
 def collect_labels(node: dict, graph: Graph, context: FunctionContext) -> None:
     if node.get("kind") == "LabelStmt":
@@ -120,6 +126,7 @@ def build_if_stmt(
     continue_context: ContinueContext | None = None,
     function_context: FunctionContext | None = None,
     break_context: BreakContext | None = None,
+    switch_context: SwitchContext | None = None,
 ) -> PendingEdges:
     if any(statement.get(flag) for flag in ("hasInit", "hasVar", "isConstexpr", "isConsteval")):
         raise NotImplementedError("Пока поддерживается обычный if с выражением в условии и такой же if-else, if-else-if")
@@ -144,14 +151,14 @@ def build_if_stmt(
 
     then_end = build_statement(
         then_statement, graph, source, [(node_id, "true")], continue_context, function_context,
-        break_context=break_context,
+        break_context=break_context, switch_context=switch_context,
     )
 
     if statement.get("hasElse"):
         else_statement = children[2]
         else_end = build_statement(
             else_statement, graph, source, [(node_id, "false")], continue_context, function_context,
-            break_context=break_context,
+            break_context=break_context, switch_context=switch_context,
         )
     else:
         # Без else ложный переход ждёт следующую инструкцию после if
@@ -166,6 +173,7 @@ def build_while_stmt(
     source: bytes,
     previous: PendingEdges,
     function_context: FunctionContext | None = None,
+    switch_context: SwitchContext | None = None,
 ) -> PendingEdges:
     children = statement["inner"]
     if statement.get("hasVar") or len(children) != 2:
@@ -187,7 +195,7 @@ def build_while_stmt(
     continue_context = ContinueContext()
     body_end = build_statement(
         body, graph, source, [(node_id, "true")], continue_context, function_context,
-        break_context=break_context,
+        break_context=break_context, switch_context=switch_context,
     )
     for source_id, label in body_end + continue_context.continue_edges:
         graph.edges.append((source_id, condition_entry, label))
@@ -201,6 +209,7 @@ def build_for_stmt(
     source: bytes,
     previous: PendingEdges,
     function_context: FunctionContext | None = None,
+    switch_context: SwitchContext | None = None,
 ) -> PendingEdges:
     children = statement["inner"]
     if len(children) != 5:
@@ -231,7 +240,7 @@ def build_for_stmt(
     continue_context = ContinueContext()
     body_end = build_statement(
         body, graph, source, [(node_id, "true")], continue_context, function_context,
-        break_context=break_context,
+        break_context=break_context, switch_context=switch_context,
     )
     iteration_end = body_end + continue_context.continue_edges
 
@@ -254,6 +263,7 @@ def build_do_stmt(
     source: bytes,
     previous: PendingEdges,
     function_context: FunctionContext | None = None,
+    switch_context: SwitchContext | None = None,
 ) -> PendingEdges:
     children = statement["inner"]
     if len(children) != 2:
@@ -266,7 +276,7 @@ def build_do_stmt(
     continue_context = ContinueContext()
     body_end = build_statement(
         body, graph, source, previous, continue_context, function_context,
-        break_context=break_context,
+        break_context=break_context, switch_context=switch_context,
     )
 
     condition_previous = body_end + continue_context.continue_edges
@@ -286,6 +296,69 @@ def build_do_stmt(
     # При пустом теле body_entry совпадёт с началом вычисления условия
     graph.edges.append((node_id, body_entry, "true"))
     return [(node_id, "false")] + break_context.break_edges
+
+
+def build_switch_stmt(
+    statement: dict,
+    graph: Graph,
+    source: bytes,
+    previous: PendingEdges,
+    continue_context: ContinueContext | None = None,
+    function_context: FunctionContext | None = None,
+) -> PendingEdges:
+    children = statement["inner"]
+    if statement.get("hasInit") or statement.get("hasVar") or len(children) != 2:
+        raise NotImplementedError("Пока поддерживается switch с выражением без начальной инструкции")
+    condition, body = children
+
+    previous, value = build_expression(condition, graph, source, previous)
+    node_id = f"node_{len(graph.nodes)}"
+    graph.nodes[node_id] = f"switch ({value})"
+    graph.shapes[node_id] = "diamond"
+    for source_id, label in previous:
+        graph.edges.append((source_id, node_id, label))
+
+    break_context = BreakContext()
+    switch_context = SwitchContext(node_id=node_id)
+    # Вход в тело осуществляется через case/default, а не через первую строку
+    body_end = build_statement(
+        body, graph, source, [], continue_context, function_context,
+        break_context=break_context, switch_context=switch_context,
+    )
+
+    pending = body_end + break_context.break_edges
+    if not switch_context.has_default:
+        pending.append((node_id, "no match"))
+    return pending
+
+
+def build_case_stmt(
+    statement: dict,
+    graph: Graph,
+    source: bytes,
+    previous: PendingEdges,
+    continue_context: ContinueContext | None,
+    function_context: FunctionContext | None,
+    break_context: BreakContext | None,
+    switch_context: SwitchContext,
+) -> PendingEdges:
+    children = statement["inner"]
+    if statement["kind"] == "CaseStmt":
+        if statement.get("isGNURange") or len(children) != 2:
+            raise NotImplementedError("Пока поддерживается case с одним значением")
+        label = f"case {node_text(children[0], source)}"
+        body = children[1]
+    else:
+        label = "default"
+        body = children[0]
+        switch_context.has_default = True
+
+    # Сохраняем как вход от switch, так и проваливание из предыдущего case.
+    incoming = previous + [(switch_context.node_id, label)]
+    return build_statement(
+        body, graph, source, incoming, continue_context, function_context,
+        break_context=break_context, switch_context=switch_context,
+    )
 
 
 def build_operator_stmt(
@@ -398,6 +471,7 @@ def build_label_stmt(
     continue_context: ContinueContext | None,
     function_context: FunctionContext,
     break_context: BreakContext | None = None,
+    switch_context: SwitchContext | None = None,
 ) -> PendingEdges:
     label_id = function_context.label_nodes[statement["declId"]]
     for source_id, label in previous:
@@ -405,7 +479,8 @@ def build_label_stmt(
 
     return build_statement(
         statement["inner"][0], graph, source, [(label_id, "")],
-        continue_context, function_context, break_context=break_context,
+        continue_context, function_context,
+        break_context=break_context, switch_context=switch_context,
     )
 
 
@@ -439,6 +514,7 @@ def build_statement(
     continue_context: ContinueContext | None = None,
     function_context: FunctionContext | None = None,
     break_context: BreakContext | None = None,
+    switch_context: SwitchContext | None = None,
 ) -> PendingEdges:
     # Пустой previous прекращает текущий путь, но не поиск меток дальше в AST.
     node_id = f"node_{len(graph.nodes)}"
@@ -455,17 +531,36 @@ def build_statement(
             # Построить условие и ветки
             return build_if_stmt(
                 statement, graph, source, previous, node_id, continue_context, function_context,
-                break_context=break_context,
+                break_context=break_context, switch_context=switch_context,
             )
 
         case "WhileStmt":
-            return build_while_stmt(statement, graph, source, previous, function_context)
+            return build_while_stmt(
+                statement, graph, source, previous, function_context, switch_context
+            )
 
         case "ForStmt":
-            return build_for_stmt(statement, graph, source, previous, function_context)
+            return build_for_stmt(
+                statement, graph, source, previous, function_context, switch_context
+            )
 
         case "DoStmt":
-            return build_do_stmt(statement, graph, source, previous, function_context)
+            return build_do_stmt(
+                statement, graph, source, previous, function_context, switch_context
+            )
+
+        case "SwitchStmt":
+            return build_switch_stmt(
+                statement, graph, source, previous, continue_context, function_context
+            )
+
+        case "CaseStmt" | "DefaultStmt":
+            if switch_context is None:
+                raise ValueError("case и default должны находиться внутри switch")
+            return build_case_stmt(
+                statement, graph, source, previous, continue_context,
+                function_context, break_context, switch_context,
+            )
 
         case "BreakStmt" | "ContinueStmt":
             if statement["kind"] == "BreakStmt":
@@ -493,7 +588,7 @@ def build_statement(
             for child in statement.get("inner", []):
                 previous = build_statement(
                     child, graph, source, previous, continue_context, function_context,
-                    break_context=break_context,
+                    break_context=break_context, switch_context=switch_context,
                 )
             
             return previous
@@ -508,7 +603,7 @@ def build_statement(
                 raise ValueError("Для метки требуется контекст функции")
             return build_label_stmt(
                 statement, graph, source, previous, continue_context, function_context,
-                break_context=break_context,
+                break_context=break_context, switch_context=switch_context,
             )
 
         case "BinaryOperator" | "CompoundAssignOperator" | "UnaryOperator" | "CallExpr" | "ParenExpr" | "ImplicitCastExpr":
