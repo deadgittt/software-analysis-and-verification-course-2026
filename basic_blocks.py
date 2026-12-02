@@ -8,6 +8,7 @@ def merge_basic_blocks(graph: Graph) -> Graph:
         edges=list(graph.edges),
         shapes=dict(graph.shapes),
         kinds=dict(graph.kinds),
+        edge_styles={kind: dict(style) for kind, style in graph.edge_styles.items()},
     )
     boundaries = {
         "Entry", "Exit", "LabelStmt", "GotoStmt", "ReturnStmt",

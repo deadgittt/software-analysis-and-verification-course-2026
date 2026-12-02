@@ -3,10 +3,12 @@ int absolute_value(int x) {
 }
 
 int check_calls(int n) {
-    int x = absolute_value(n);
-    if (absolute_value(x) > 3) {
-        absolute_value(x);
+    int x = 5;
+
+    if (x > 7) {
+        //int x = 2;
         x = absolute_value(x - 1);
     }
-    return absolute_value(x);
+
+    return x;
 }

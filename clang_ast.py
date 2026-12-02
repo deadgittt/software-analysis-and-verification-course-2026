@@ -36,6 +36,14 @@ def find_function(ast: dict, name: str) -> dict:
     raise ValueError(f"Функция {name} не найдена")
 
 
+def node_text(node: dict, source: bytes) -> str:
+    node_range = node["range"]
+    begin = node_range["begin"]["offset"]
+    end = node_range["end"]["offset"] + node_range["end"]["tokLen"]
+
+    return source[begin:end].decode("utf-8")
+
+
 def print_tree(node: dict, depth: int = 0) -> None:
     if not node:
         return
