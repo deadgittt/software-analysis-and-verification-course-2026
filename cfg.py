@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from graph import Graph
 from clang_ast import (
     find_function,
+    node_text,
     print_tree,
 )
 
@@ -44,14 +45,6 @@ def collect_labels(node: dict, graph: Graph, context: FunctionContext) -> None:
 
     for child in node.get("inner", []):
         collect_labels(child, graph, context)
-
-
-def node_text(node: dict, source: bytes) -> str:
-    node_range = node["range"]
-    begin = node_range["begin"]["offset"]
-    end = node_range["end"]["offset"] + node_range["end"]["tokLen"]
-
-    return source[begin:end].decode("utf-8")
 
 
 def build_decl_stmt(
@@ -496,6 +489,41 @@ def build_label_stmt(
     )
 
 
+def remove_jump_nodes(graph: Graph) -> None:
+    jump_actions = {"BreakStmt": "break", "ContinueStmt": "continue"}
+    for node_id in list(graph.nodes):
+        kind = graph.kinds.get(node_id)
+        if kind not in ("BreakStmt", "ContinueStmt", "GotoStmt"):
+            continue
+
+        outgoing = [edge for edge in graph.edges if edge[0] == node_id]
+        if len(outgoing) != 1:
+            raise ValueError(f"У вершины перехода {node_id} должен быть один выход")
+        _, target, outgoing_label = outgoing[0]
+        if target == node_id:
+            raise ValueError(f"Вершина перехода {node_id} ссылается сама на себя")
+
+        if kind == "GotoStmt":
+            action = f"goto {graph.nodes[target].removesuffix(':')}"
+        else:
+            action = jump_actions[kind]
+
+        # Склеиваем подпись входа, действие перехода и подпись выхода
+        graph.edges = [
+            (
+                source,
+                target if end == node_id else end,
+                ", ".join(part for part in (label, action, outgoing_label) if part)
+                if end == node_id else label,
+            )
+            for source, end, label in graph.edges
+            if source != node_id
+        ]
+        del graph.nodes[node_id]
+        graph.shapes.pop(node_id, None)
+        graph.kinds.pop(node_id, None)
+
+
 def remove_unreachable(graph: Graph) -> None:
     outgoing = {node_id: [] for node_id in graph.nodes}
     for source_id, target, label in graph.edges:
@@ -666,6 +694,7 @@ def build_cfg(function_ast: dict, source: bytes) -> Graph:
 
 
     remove_unreachable(graph)
+    remove_jump_nodes(graph)
     return graph
 
 
