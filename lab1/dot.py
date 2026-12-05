@@ -34,7 +34,7 @@ def to_dot(graph: Graph, title: str = "Graph") -> str:
                 f'<TD ALIGN="LEFT">{description}</TD></TR>'
             )
         graph_label = (
-            '<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="5" CELLPADDING="5">'
+            '<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="2" CELLPADDING="10">'
             + "".join(rows) + '</TABLE>>'
         )
 
